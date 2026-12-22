@@ -62,29 +62,53 @@ def is_valuation_halt(status) -> bool:
 
 
 # Ordered so more specific / worse phrases aren't shadowed by substrings of better ones.
+# Values are policy choices, not backtested. The v5 labels sit between the v4
+# phrases they resemble; they are NOT neutral 50s any more.
 _VALUATION_STATUS_SCORE = [
     ("Tactical Valuation Halt", 10),
+    ("Core High-Expectation Zone", 40),
     ("Tactical Premium Zone", 45),
+    ("Conflicting Signals", 45),
     ("Core Premium Accumulation", 50),
+    ("Fundamentals Deteriorating", 55),
     ("Core Scarcity Premium", 65),
     ("Normal Range", 80),
     ("Value Zone", 100),
 ]
+# Labels that mean "no usable valuation evidence": score is missing, not neutral.
+_VALUATION_UNKNOWN_PHRASES = ("Insufficient",)
+
+
+def is_valuation_unknown(status) -> bool:
+    """True for a blank status, an 'Insufficient ...' status, or a label this table does not know."""
+    if not isinstance(status, str) or not status.strip():
+        return True
+    if any(p in status for p in _VALUATION_UNKNOWN_PHRASES):
+        return True
+    return not any(phrase in status for phrase, _ in _VALUATION_STATUS_SCORE)
 
 
 def valuation_status_base(status) -> float:
-    if not isinstance(status, str):
-        return 50.0
+    """Base valuation score; NaN when the status carries no usable evidence."""
+    if is_valuation_unknown(status):
+        return np.nan
     for phrase, value in _VALUATION_STATUS_SCORE:
         if phrase in status:
             return float(value)
-    return 50.0
+    return np.nan
 
 
-def euphoria_veto(row) -> bool:
-    """Health looks strong but valuation is halted or expectations are overextended."""
+# Expectations Burden is a 0-100 score in Sovereign v3+. 55 is Home's own
+# "high burden" cut-off (it throttles to 0.75x there). The old threshold of 15
+# was set for the v2.1 scale and would veto nearly every strong name.
+EUPHORIA_BURDEN_THRESHOLD = 55.0
+
+
+def euphoria_veto(row, burden_threshold: float = EUPHORIA_BURDEN_THRESHOLD) -> bool:
+    """Health looks strong but valuation is halted or expectations are overextended.
+    A missing burden never triggers the veto (no evidence either way)."""
     burden = row.get("Expectations Burden")
-    burden_flag = pd.notna(burden) and burden > 15
+    burden_flag = pd.notna(burden) and burden > burden_threshold
     return bool(
         row.get("Health Score", 0) > 70
         and (is_valuation_halt(row.get("Valuation Status")) or burden_flag)
@@ -185,8 +209,15 @@ def compute_sub_scores(df: pd.DataFrame) -> pd.DataFrame:
         df["Quality Composite"] = np.nan
 
     base = df["Valuation Status"].apply(valuation_status_base)
-    burden_penalty = df.get("Expectations Burden", pd.Series(0, index=df.index)).fillna(0).clip(upper=30)
+    # A missing burden gets NO penalty (there is no evidence to penalise) but is
+    # not scored as "zero burden" either: it is flagged in "Evidence Gaps".
+    burden = df["Expectations Burden"] if "Expectations Burden" in df else pd.Series(np.nan, index=df.index)
+    burden_penalty = burden.fillna(0).clip(upper=30)
     df["Valuation Score"] = (base - burden_penalty).clip(lower=0, upper=100).round(1)
+    gaps = pd.Series("", index=df.index)
+    gaps = gaps.where(~base.isna(), gaps + "valuation; ")
+    gaps = gaps.where(~burden.isna(), gaps + "expectations; ")
+    df["Evidence Gaps"] = gaps.str.rstrip("; ")
 
     crisis_parts = {}
     if "Crisis Alpha (LT)" in df:

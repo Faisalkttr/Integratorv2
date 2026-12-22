@@ -14,7 +14,11 @@ HEALTH_THRESHOLDS = [40, 50, 70]
 CONVICTION_THRESHOLDS = [65, 70]
 
 
-def detect_tripwires(current: pd.DataFrame, previous: pd.DataFrame) -> pd.DataFrame:
+def detect_tripwires(
+    current: pd.DataFrame, previous: pd.DataFrame, include_conviction: bool = True
+) -> pd.DataFrame:
+    """include_conviction=False drops Conviction crossings (used when the upstream
+    scoring methodology changed between the two months)."""
     key = "Ticker" if "Ticker" in current.columns else "Asset"
     prev_key = "Ticker" if "Ticker" in previous.columns else "Asset"
 
@@ -48,7 +52,7 @@ def detect_tripwires(current: pd.DataFrame, previous: pd.DataFrame) -> pd.DataFr
                         "Direction": "\U0001F534 Deteriorating", "Confirmed": "\u2014",
                     })
 
-        for t in CONVICTION_THRESHOLDS:
+        for t in (CONVICTION_THRESHOLDS if include_conviction else []):
             if pd.notna(c_prev) and pd.notna(c_now):
                 if c_prev < t <= c_now:
                     events.append({

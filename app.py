@@ -30,6 +30,8 @@ import scoring_engine as se
 import quadrant_engine as qe
 import regime_engine as re_
 import tripwire_engine as tw
+import fundamentals as fd
+from pipeline import score_merged
 import rebalance_engine as rb
 from reports import build_pdf_report
 
@@ -48,12 +50,7 @@ st.set_page_config(
 FUND_KEY = "Ticker"
 TECH_KEY = "Asset"
 
-FUND_REQUIRED = [
-    "Ticker", "Section", "Layer", "Structural Weight", "Core",
-    "Valuation Status", "Expectations Status", "Quality Status",
-    "Valuation Multiplier", "Expectations Burden", "Quality Score",
-    "Conviction Score", "Suggested $ Deployment", "Notes",
-]
+FUND_REQUIRED = fd.FUND_REQUIRED
 
 TECH_REQUIRED = [
     "Section", "Layer", "Asset", "Benchmark", "Status", "Health Score",
@@ -66,7 +63,7 @@ TECH_REQUIRED = [
 ]
 
 # Without these the scores cannot be computed at all.
-FUND_CRITICAL = ["Ticker", "Structural Weight", "Valuation Status", "Conviction Score"]
+FUND_CRITICAL = fd.FUND_CRITICAL
 TECH_CRITICAL = ["Asset", "Health Score"]
 
 _BLANK_TOKENS = {"nan", "", "-", "--", "n/a", "na", "none", "null"}
@@ -108,21 +105,7 @@ def _warn_and_drop_duplicates(df: pd.DataFrame, key: str, label: str, notes: lis
 
 
 def load_fundamental(file, notes: list) -> pd.DataFrame:
-    df = pd.read_csv(file)
-    df.columns = [c.strip() for c in df.columns]
-    blocking = [c for c in FUND_CRITICAL if c not in df.columns]
-    if blocking:
-        raise ValueError(f"Fundamental CSV is missing required column(s): {', '.join(blocking)}")
-    missing = [c for c in FUND_REQUIRED if c not in df.columns]
-    if missing:
-        notes.append(("warning", f"**Fundamental CSV** is missing expected column(s): {missing}."))
-    df["Structural Weight (%)"] = parse_percent(df["Structural Weight"])
-    if "Suggested $ Deployment" in df.columns:
-        df["Suggested $ Deployment"] = parse_money(df["Suggested $ Deployment"])
-    for col in ["Valuation Multiplier", "Expectations Burden", "Quality Score", "Conviction Score"]:
-        if col in df.columns:
-            df[col] = parse_money(df[col].astype(str).str.replace("x", "", regex=False))
-    df["Ticker"] = df["Ticker"].astype(str).str.strip()
+    df = fd.prepare_fundamental(pd.read_csv(file), notes)
     df = _warn_and_drop_duplicates(df, "Ticker", "Fundamental", notes)
     return df
 
@@ -175,52 +158,6 @@ def load_technical(file, notes: list) -> pd.DataFrame:
                     "tripwires (which read raw Health Score) are reacting to 252-day "
                     "data instead of 63-day tactical data."
                 ))
-    return df
-
-
-# --------------------------------------------------------------------------
-# Full scoring pipeline
-# --------------------------------------------------------------------------
-def score_merged(
-    merged: pd.DataFrame, weights: dict, total_capital: float, regime: str, apply_sizing_gate: bool
-) -> pd.DataFrame:
-    df = merged.copy()
-
-    df = se.compute_sub_scores(df)
-    df["Euphoria Veto"] = df.apply(se.euphoria_veto, axis=1)
-    df["Liquidity Trap"] = df.apply(se.liquidity_trap_veto, axis=1)
-
-    composite = se.compute_composite_score(df, weights)
-    df["Simon Score (Pre-Penalty)"] = composite.round(1)
-    df["Simon Score"] = se.apply_veto_penalties(composite, df["Euphoria Veto"], df["Liquidity Trap"])
-
-    df["Structural Health Score"] = se.compute_structural_health(df)
-    df["Quadrant"] = df.apply(qe.classify_quadrant, axis=1)
-
-    layer_col = "Layer_fund" if "Layer_fund" in df.columns else "Layer"
-    section_col = "Section_fund" if "Section_fund" in df.columns else "Section"
-    df = re_.apply_regime_overlay(df, regime, layer_col, section_col)
-    df["Simon Score"] = (df["Simon Score"] + df["Regime Adjustment"]).clip(0, 100).round(1)
-
-    df["Technical Multiplier"] = df["Health Score"].apply(se.technical_multiplier)
-    df["Conviction Multiplier"] = (df["Conviction Score"].fillna(0) / 100.0).round(3)
-    df["Computed Allocation (Pre-Quadrant-Gate) ($)"] = (
-        total_capital
-        * (df["Structural Weight (%)"].fillna(0) / 100.0)
-        * df["Conviction Multiplier"]
-        * df["Technical Multiplier"]
-    ).round(0)
-
-    if apply_sizing_gate:
-        df["Quadrant Sizing Gate"] = df["Quadrant"].map(qe.QUADRANT_SIZING_GATE).fillna(0.0)
-    else:
-        df["Quadrant Sizing Gate"] = 1.0
-
-    df["Computed Allocation ($)"] = (
-        df["Computed Allocation (Pre-Quadrant-Gate) ($)"] * df["Quadrant Sizing Gate"]
-    ).round(0)
-    df.loc[df["Euphoria Veto"] | df["Liquidity Trap"], "Computed Allocation ($)"] = 0
-
     return df
 
 
@@ -318,6 +255,18 @@ regime = st.sidebar.selectbox("Current regime", re_.REGIME_OPTIONS, index=0)
 st.sidebar.caption(
     "Manual, rules-based overlay using your Section/Layer tags "
     "(e.g. royalties get boosted in Crisis mode). Not a live data feed."
+)
+
+euphoria_threshold = st.sidebar.number_input(
+    "Euphoria veto: Expectations Burden above", min_value=0.0, max_value=100.0,
+    value=float(se.EUPHORIA_BURDEN_THRESHOLD), step=1.0,
+    help="Burden is a 0-100 score in Sovereign v3+. 55 matches Home's own high-burden tier. "
+         "The old v2.1-era value of 15 vetoes almost every strong name on the new scale.",
+)
+respect_home_cap = st.sidebar.checkbox(
+    "Never size above Home's Deployment Multiplier", value=True,
+    help="Home's final multiplier already includes macro, quality, expectations and missing-engine "
+         "caps. Needs the Deployment Multiplier column (Sovereign integrator-export branch or later).",
 )
 
 st.sidebar.markdown("---")
@@ -448,13 +397,38 @@ tech_only = st.session_state.tech_only
 run_notes = st.session_state.run_notes
 
 weights = {"momentum": w_mom, "quality": w_qual, "valuation": w_val, "crisis": w_crisis}
-scored = score_merged(merged, weights, total_capital, regime, apply_sizing_gate)
+scored = score_merged(merged, weights, total_capital, regime, apply_sizing_gate,
+                      euphoria_threshold, respect_home_cap)
 
 # ---- Session notes ---------------------------------------------------------
 if run_notes:
     with st.expander(f"\U0001F4DD What I noticed this run ({len(run_notes)})", expanded=False):
         for kind, msg in run_notes:
             (st.warning if kind == "warning" else st.info)(msg)
+
+# ---- Data quality (Sovereign v5 evidence columns) --------------------------
+_dq = fd.data_quality_summary(scored)
+_dq_issues = [(l, n, w) for l, n, w in _dq if n and w]
+_has_v5 = "Deployment Multiplier" in scored.columns
+if not _has_v5:
+    st.warning(
+        "This Fundamental CSV has no **Deployment Multiplier** column, so this app cannot see Home's "
+        "macro / quality / expectations caps and may size above what Home allows. Re-export from the "
+        "Sovereign v5 integrator-export version or later."
+    )
+with st.expander(f"\U0001F9EA Data quality ({len(_dq_issues)} issue type(s))", expanded=bool(_dq_issues)):
+    for label, n, why in _dq:
+        if why:
+            st.write(f"- **{label}:** {n} \u2014 {why}")
+    st.caption(f"Fundamental rows in file: {len(scored)}. Policy version: "
+               f"{fd.single_policy_version(scored) or 'not in file'}.")
+if "Macro Regime" in scored.columns:
+    _mr = scored["Macro Regime"].dropna().astype(str)
+    _mr = _mr[~_mr.isin(["N/A", "nan"])]
+    if not _mr.empty:
+        st.caption(f"Home's Macro Engine regime at export: **{_mr.iloc[0]}** "
+                   f"(phase {scored['Macro Phase'].dropna().astype(str).iloc[0]}). "
+                   f"Your overlay selection here is **{regime}** \u2014 still manual.")
 
 # ---- Top metrics ----------------------------------------------------------
 c1, c2, c3, c4, c5, c6 = st.columns(6)
@@ -554,7 +528,15 @@ if prev_scored is not None:
                     "since last month\u2014see the Quadrant breakdown below."
                 )
 
-        tripwires = tw.detect_tripwires(scored, prev_scored)
+        _pv_now, _pv_prev = fd.single_policy_version(scored), fd.single_policy_version(prev_scored)
+        _methodology_changed = _pv_now is not None and _pv_now != _pv_prev
+        if _methodology_changed:
+            st.info(
+                f"Policy version changed ({_pv_prev or 'none recorded'} \u2192 {_pv_now}). Conviction "
+                "Score is defined differently across versions, so Conviction crossings are suppressed "
+                "this month. Health crossings still apply."
+            )
+        tripwires = tw.detect_tripwires(scored, prev_scored, include_conviction=not _methodology_changed)
         if not tripwires.empty:
             story_bits.append(f"{len(tripwires)} threshold crossing(s) fired this month \u2014 see the table below.")
 

@@ -232,3 +232,15 @@ tools.
   data. Wiring in a real feed (e.g. FRED API for yields, a crypto/metals
   price API) would let the app auto-select the regime instead of asking
   you to pick it — a natural v3 addition inside `regime_engine.py`.
+
+
+## v5 compatibility (Sovereign v5)
+
+- **Weights:** `Structural Weight` is accepted as percent strings (`5.6%`), percent numbers, or raw fractions (`0.056`, Sovereign v5 export); fractions are converted so sizing is not 100x too small.
+- **Dollar column:** `Recommended Buy $` or the legacy `Suggested $ Deployment`; neither is required.
+- **Home ceiling:** if the CSV has `Deployment Multiplier` (Sovereign `integrator-export` branch or later), allocation never exceeds capital x weight x that multiplier (toggle in sidebar). Without it, a warning shows that Home's caps are invisible here.
+- **Valuation labels:** the v5 labels now have explicit scores (Conflicting 45, Cheap/Deteriorating 55, Core High-Expectation 40). "Insufficient" and unknown labels score as missing, listed in `Evidence Gaps`; the composite still fills 50 for them, so rely on Home's multiplier for the actual throttle. Scores are unbacktested policy.
+- **Burden:** missing burden gets no penalty and no veto, and is flagged. Euphoria threshold is editable, default 55 (Home's high-burden tier; the old 15 was for the v2.1 scale).
+- **Tripwires:** if `Policy Version` differs between months (or last month has none), Conviction crossings are suppressed; Health crossings still fire.
+- **Data-quality panel** summarises engine completeness, confidence and core-eligibility flags.
+- Scoring moved to `pipeline.py`, parsing to `fundamentals.py`; tests in `tests/` (`pytest`).
