@@ -122,7 +122,7 @@ def data_quality_summary(df: pd.DataFrame) -> list:
     if "History Integrity" in df.columns or "Valuation Status" in df.columns:
         add("Insufficient valuation history",
             df["Valuation Status"].astype(str).str.contains("Insufficient", na=False),
-            "Valuation has no usable history; Home sizes these at 0.0-0.25x.")
+            "Valuation has no usable history; Home sizes these at 0.0x (missing-engine cap).")
     if "Quality Confidence" in df.columns:
         add("Quality confidence Low/Insufficient",
             df["Quality Confidence"].astype(str).isin(["Low", "Insufficient"]),
