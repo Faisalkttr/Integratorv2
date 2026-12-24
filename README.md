@@ -79,6 +79,10 @@ To run history locally instead:
 `DATABASE_URL=sqlite:///history.sqlite streamlit run app.py`.
 Do not use SQLite on Streamlit Cloud: its disk is wiped on restart.
 
+Without `APP_PASSWORD` history stays off. To knowingly run it open for a while, add
+`ALLOW_OPEN_HISTORY = "true"` to the secrets (anyone with the app link could then read and overwrite the
+saved scored tables; remove it once you set a password).
+
 Never commit the connection string or password to the repository. Holdings are
 not stored, only the scored table.
 

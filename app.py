@@ -191,9 +191,13 @@ if app_password and not st.session_state.get("authed"):
 history_db, history_note = None, ""
 database_url = get_setting("DATABASE_URL")
 if database_url:
-    if not app_password and not database_url.startswith("sqlite"):
-        history_note = "History is off: set APP_PASSWORD too, so visitors can't read your saved months."
+    open_history_ok = get_setting("ALLOW_OPEN_HISTORY").strip().lower() in ("1", "true", "yes")
+    if not app_password and not database_url.startswith("sqlite") and not open_history_ok:
+        history_note = ("History is off: set APP_PASSWORD too, so visitors can't read your saved months "
+                        "(or set ALLOW_OPEN_HISTORY = \"true\" to knowingly run it without a password).")
     else:
+        if not app_password and not database_url.startswith("sqlite"):
+            history_note = "History is ON without a password: anyone with the app link can read and overwrite saved months."
         try:
             history_db = open_history(database_url)
         except Exception as e:  # message withheld: it can echo connection details
@@ -240,6 +244,8 @@ if history_db is not None:
     )
     data_month = picked.strftime("%Y-%m")
     st.sidebar.caption("Last month is loaded from the database automatically. An upload above overrides it.")
+    if history_note:
+        st.sidebar.warning(history_note)
 elif history_note:
     st.sidebar.warning(history_note)
 
