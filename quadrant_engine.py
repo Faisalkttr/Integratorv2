@@ -20,7 +20,7 @@ Fundamental status:  Green (Conviction >= 65), Neutral (50-65), Red (< 50)
 
 import pandas as pd
 
-from scoring_engine import is_valuation_halt
+from scoring_engine import EUPHORIA_BURDEN_THRESHOLD, is_valuation_halt
 
 QUADRANT_ORDER = [
     "Q1A: Institutional Sweet Spot",
@@ -141,7 +141,7 @@ def _fund_status(conviction) -> str:
     return "Red"
 
 
-def classify_quadrant(row) -> str:
+def classify_quadrant(row, burden_threshold: float = EUPHORIA_BURDEN_THRESHOLD) -> str:
     # Tech axis uses Structural Health (70% LT / 30% Health) - a 15-year
     # thesis should be classified on structural trend, not quarterly noise.
     # Raw Health Score still drives euphoria_veto, liquidity_trap_veto,
@@ -163,7 +163,15 @@ def classify_quadrant(row) -> str:
     if t == "Green" and f == "Green":
         if not confirmed:
             return "Q3: Rented Momentum"
-        return "Q1A: Institutional Sweet Spot" if (pd.isna(burden) or burden < 15) else "Q1: Macro Anchor"
+        # Q1A is the low-burden tier on the v5 0-100 burden scale, so it
+        # shares the (configurable) euphoria threshold rather than the old
+        # v2.1-era cut-off of 15, which almost no v5 name could pass.
+        # Missing burden is not low burden: no evidence, no sweet spot.
+        return (
+            "Q1A: Institutional Sweet Spot"
+            if (pd.notna(burden) and burden < burden_threshold)
+            else "Q1: Macro Anchor"
+        )
 
     if t == "Green" and f == "Neutral":
         return "Q1B: Momentum Building" if confirmed else "Q3: Rented Momentum"

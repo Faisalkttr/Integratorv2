@@ -23,7 +23,9 @@ def score_merged(
     df["Simon Score"] = se.apply_veto_penalties(composite, df["Euphoria Veto"], df["Liquidity Trap"])
 
     df["Structural Health Score"] = se.compute_structural_health(df)
-    df["Quadrant"] = df.apply(qe.classify_quadrant, axis=1)
+    df["Quadrant"] = df.apply(
+        lambda r: qe.classify_quadrant(r, burden_threshold=euphoria_burden_threshold), axis=1
+    )
 
     layer_col = "Layer_fund" if "Layer_fund" in df.columns else "Layer"
     section_col = "Section_fund" if "Section_fund" in df.columns else "Section"
@@ -46,17 +48,26 @@ def score_merged(
 
     df["Computed Allocation ($)"] = (
         df["Computed Allocation (Pre-Quadrant-Gate) ($)"] * df["Quadrant Sizing Gate"]
-    ).round(0)
+    ).clip(lower=0).round(0)
 
     # Home's final Deployment Multiplier already folds in the macro overlay and the
     # quality / expectations / missing-engine caps. This app must never size above it.
     df["Home Ceiling ($)"] = np.nan
     if respect_home_cap and "Deployment Multiplier" in df.columns:
-        ceiling = total_capital * (df["Structural Weight (%)"].fillna(0) / 100.0) * df["Deployment Multiplier"]
-        df["Home Ceiling ($)"] = ceiling.round(0)
+        # A blank multiplier is missing evidence, not permission to size
+        # uncapped: cap those names at $0 and flag the gap. (A file with no
+        # multiplier column at all still sizes, with the app-level warning.)
+        multiplier = df["Deployment Multiplier"].clip(lower=0)
+        ceiling = total_capital * (df["Structural Weight (%)"].fillna(0) / 100.0) * multiplier
+        df["Home Ceiling ($)"] = ceiling.fillna(0).round(0)
         df["Computed Allocation ($)"] = np.minimum(
-            df["Computed Allocation ($)"], ceiling.fillna(np.inf)
+            df["Computed Allocation ($)"], ceiling.fillna(0)
         ).round(0)
+        if "Evidence Gaps" in df.columns:
+            missing_mult = df["Deployment Multiplier"].isna()
+            df.loc[missing_mult, "Evidence Gaps"] = df.loc[missing_mult, "Evidence Gaps"].apply(
+                lambda g: f"{g}; deployment multiplier" if g else "deployment multiplier"
+            )
     df.loc[df["Euphoria Veto"] | df["Liquidity Trap"], "Computed Allocation ($)"] = 0
 
     return df

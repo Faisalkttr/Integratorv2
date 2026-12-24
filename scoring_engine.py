@@ -52,8 +52,12 @@ def normalize_0_100(series: pd.Series) -> pd.Series:
     compute_sub_scores).
     """
     lo, hi = series.min(), series.max()
-    if pd.isna(lo) or pd.isna(hi) or hi == lo:
-        return pd.Series(50.0, index=series.index)
+    if pd.isna(lo) or pd.isna(hi):
+        # No usable evidence at all: stay missing, don't invent a neutral 50.
+        return pd.Series(np.nan, index=series.index)
+    if hi == lo:
+        # Present-but-constant values are neutral; missing rows stay missing.
+        return pd.Series(50.0, index=series.index).where(series.notna())
     return (series - lo) / (hi - lo) * 100.0
 
 
@@ -212,7 +216,7 @@ def compute_sub_scores(df: pd.DataFrame) -> pd.DataFrame:
     # A missing burden gets NO penalty (there is no evidence to penalise) but is
     # not scored as "zero burden" either: it is flagged in "Evidence Gaps".
     burden = df["Expectations Burden"] if "Expectations Burden" in df else pd.Series(np.nan, index=df.index)
-    burden_penalty = burden.fillna(0).clip(upper=30)
+    burden_penalty = burden.fillna(0).clip(lower=0, upper=30)
     df["Valuation Score"] = (base - burden_penalty).clip(lower=0, upper=100).round(1)
     gaps = pd.Series("", index=df.index)
     gaps = gaps.where(~base.isna(), gaps + "valuation; ")
@@ -237,12 +241,27 @@ def compute_sub_scores(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def compute_composite_score(df: pd.DataFrame, weights: dict) -> pd.Series:
-    return (
-        df["Momentum Score"].fillna(50) * weights["momentum"]
-        + df["Quality Composite"].fillna(50) * weights["quality"]
-        + df["Valuation Score"].fillna(50) * weights["valuation"]
-        + df["Crisis Resilience Score"].fillna(50) * weights["crisis"]
-    )
+    """Weighted blend of the sub-scores that are actually present.
+
+    Missing sub-scores are excluded and the remaining weights renormalized
+    (mirrors compute_sub_scores' _weighted_mean) instead of being filled
+    with a neutral 50, which quietly rewarded missing evidence. This also
+    means the weights need not sum to 1. All-missing (or all-zero weights)
+    yields NaN, not a fabricated score.
+    """
+    parts = [
+        (df["Momentum Score"], weights["momentum"]),
+        (df["Quality Composite"], weights["quality"]),
+        (df["Valuation Score"], weights["valuation"]),
+        (df["Crisis Resilience Score"], weights["crisis"]),
+    ]
+    weighted_sum = pd.Series(0.0, index=df.index)
+    weight_total = pd.Series(0.0, index=df.index)
+    for series, weight in parts:
+        present = series.notna()
+        weighted_sum = weighted_sum.add(series.fillna(0) * weight * present, fill_value=0)
+        weight_total = weight_total.add(weight * present, fill_value=0)
+    return weighted_sum / weight_total.replace(0, np.nan)
 
 
 def apply_veto_penalties(score: pd.Series, euphoria: pd.Series, trap: pd.Series) -> pd.Series:
