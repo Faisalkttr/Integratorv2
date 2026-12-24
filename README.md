@@ -21,6 +21,8 @@ tripwire_engine.py     Month-over-month threshold crossings with confirmation
 rebalance_engine.py    Current holdings vs. target allocation
 reports.py             PDF report builder (reportlab)
 history_store.py       Optional month-by-month database
+pipeline.py            Full scoring pipeline (no Streamlit, unit-tested)
+fundamentals.py        Fundamental CSV parsing / v5 schema handling
 requirements.txt       Python dependencies
 ```
 
@@ -148,8 +150,10 @@ not stored, only the scored table.
   — so nothing falls through into an undefined middle zone the way the
   original four-quadrant spec did:
   - **Q1A: Institutional Sweet Spot** — Tech Green, Fund Green, no
-    halt/euphoria, Expectations Burden < 15
-  - **Q1: Macro Anchor** — same as Q1A but Burden ≥ 15
+    halt/euphoria, Expectations Burden below the euphoria threshold
+    (default 55 on the v5 0–100 scale; missing burden does not qualify)
+  - **Q1: Macro Anchor** — same as Q1A but Burden at/above that threshold,
+    or burden missing
   - **Q1B: Momentum Building** — Tech Green, Fund Neutral, confirmed
     (technicals already strong, fundamentals catching up)
   - **Q1C: Building Conviction** — Tech Neutral, Fund Green
@@ -166,7 +170,8 @@ not stored, only the scored table.
   - **Unclassified (missing data)** — only when both health scores, or Conviction, are
     genuinely missing from the source CSV
 - **Euphoria veto**: Health > 70 AND (Valuation Status contains "Halt"
-  OR Expectations Burden > 15) → new deployment forced to $0, score ×0.60.
+  OR Expectations Burden above the sidebar threshold, default 55) →
+  new deployment forced to $0, score ×0.60.
 - **Liquidity trap veto**: Conviction > 70 AND Quality > 80 AND Health
   < 40 → new deployment forced to $0, score ×0.70.
 - **Position sizing**: `Total Capital × Structural Weight% ×
@@ -193,9 +198,11 @@ not stored, only the scored table.
   **Structural Weight** from the Fundamental CSV (scaled down if the weights
   add to more than 100%); current weight is the share of your uploaded
   holdings. Every name gets one recommendation:
-  - **Exit** — held, and vetoed, in Q4: Broken, or at zero structural weight
+  - **Exit** — held, in Q4: Broken, or at zero structural weight
   - **Trim** — current weight > 1.25× target weight
   - **Buy More** — current weight < 0.75× target and allocated new money
+  - **Hold — vetoed, no new money** — held and vetoed (euphoria/liquidity
+    trap) at or under target: vetoes pause buying, they never force a sale
   - **Hold** — otherwise
   - **Check holding value / structural weight** — that figure is unreadable
   - **New Buy** — not held, in Q1/Q1A, and allocated new money
@@ -242,9 +249,10 @@ tools.
 
 - **Weights:** `Structural Weight` is accepted as percent strings (`5.6%`), percent numbers, or raw fractions (`0.056`, Sovereign v5 export); fractions are converted so sizing is not 100x too small.
 - **Dollar column:** `Recommended Buy $` or the legacy `Suggested $ Deployment`; neither is required.
-- **Home ceiling:** if the CSV has `Deployment Multiplier` (Sovereign `integrator-export` branch or later), allocation never exceeds capital x weight x that multiplier (toggle in sidebar). Without it, a warning shows that Home's caps are invisible here.
-- **Valuation labels:** the v5 labels now have explicit scores (Conflicting 45, Cheap/Deteriorating 55, Core High-Expectation 40). "Insufficient" and unknown labels score as missing, listed in `Evidence Gaps`; the composite still fills 50 for them, so rely on Home's multiplier for the actual throttle. Scores are unbacktested policy.
-- **Burden:** missing burden gets no penalty and no veto, and is flagged. Euphoria threshold is editable, default 55 (Home's high-burden tier; the old 15 was for the v2.1 scale).
+- **Home ceiling:** if the CSV has `Deployment Multiplier` (Sovereign `integrator-export` branch or later), allocation never exceeds capital x weight x that multiplier (toggle in sidebar); a blank multiplier caps that name at $0 and is flagged in `Evidence Gaps`. Without the column, a warning shows that Home's caps are invisible here.
+- **Valuation labels:** the v5 labels now have explicit scores (Conflicting 45, Cheap/Deteriorating 55, Core High-Expectation 40). "Insufficient" and unknown labels score as missing, listed in `Evidence Gaps`; the composite excludes missing sub-scores and renormalizes the remaining weights (no neutral-50 fill), so rely on Home's multiplier for the actual throttle. Scores are unbacktested policy.
+- **Burden:** missing burden gets no penalty and no veto, is flagged, and
+  does not qualify a name for Q1A (no evidence is not low burden). Euphoria threshold is editable, default 55 (Home's high-burden tier; the old 15 was for the v2.1 scale).
 - **Tripwires:** if `Policy Version` differs between months (or last month has none), Conviction crossings are suppressed; Health crossings still fire.
 - **Data-quality panel** summarises engine completeness, confidence and core-eligibility flags.
 - Scoring moved to `pipeline.py`, parsing to `fundamentals.py`; tests in `tests/` (`pytest`).

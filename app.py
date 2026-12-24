@@ -300,7 +300,7 @@ w_val = st.sidebar.slider("Valuation weight", 0.0, 1.0, step=0.05, key="w_val")
 w_crisis = st.sidebar.slider("Crisis Resilience weight", 0.0, 1.0, step=0.05, key="w_crisis")
 weight_sum = w_mom + w_qual + w_val + w_crisis
 if abs(weight_sum - 1.0) > 0.001:
-    st.sidebar.caption(f"\u2696\ufe0f Weights sum to {weight_sum:.2f}, not 1.00 \u2014 the score still computes fine, just isn't a clean blend.")
+    st.sidebar.caption(f"\u2696\ufe0f Weights sum to {weight_sum:.2f}, not 1.00 \u2014 they are renormalized, so only their relative sizes matter.")
 st.sidebar.caption(
     "Euphoria-veto names are scored \u00d70.60, liquidity-trap names \u00d70.70, "
     "on top of whatever you dial in above."
@@ -426,14 +426,14 @@ with st.expander(f"\U0001F9EA Data quality ({len(_dq_issues)} issue type(s))", e
     for label, n, why in _dq:
         if why:
             st.write(f"- **{label}:** {n} \u2014 {why}")
-    st.caption(f"Fundamental rows in file: {len(scored)}. Policy version: "
+    st.caption(f"Dual-engine rows scored: {len(scored)} of {len(st.session_state.fundamental_df)} fundamental rows. Policy version: "
                f"{fd.single_policy_version(scored) or 'not in file'}.")
 if "Macro Regime" in scored.columns:
     _mr = scored["Macro Regime"].dropna().astype(str)
     _mr = _mr[~_mr.isin(["N/A", "nan"])]
     if not _mr.empty:
         st.caption(f"Home's Macro Engine regime at export: **{_mr.iloc[0]}** "
-                   f"(phase {scored['Macro Phase'].dropna().astype(str).iloc[0]}). "
+                   f"(phase {scored['Macro Phase'].dropna().astype(str).iloc[0] if 'Macro Phase' in scored.columns and scored['Macro Phase'].notna().any() else 'not in file'}). "
                    f"Your overlay selection here is **{regime}** \u2014 still manual.")
 
 # ---- Top metrics ----------------------------------------------------------
@@ -631,7 +631,7 @@ if portfolio_file is not None:
         rebalance_df, unmatched_holdings = rb.compute_rebalance(scored, portfolio_df, weight_total)
         st.caption(
             "Target weight is the Structural Weight from your Fundamental CSV. "
-            "Weak technicals only pause new buying; Exit is reserved for vetoed names, "
+            "Weak technicals and vetoes only pause new buying; Exit is reserved for "
             "Q4: Broken and zero-weight names."
         )
         rebal_cols = [

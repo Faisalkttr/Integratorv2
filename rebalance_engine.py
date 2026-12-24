@@ -2,10 +2,11 @@
 issues Buy More / Hold / Trim / Exit / New Buy recommendations.
 
 Target weight is the Structural Weight from the Fundamental CSV (the intended
-size of the position), NOT this month's new-money allocation. Quadrant gating
-and weak Health only block new buying; they never trigger a sale by themselves.
-Exit is reserved for vetoed names, Q4: Broken, and names whose Structural
-Weight is explicitly zero.
+size of the position), NOT this month's new-money allocation. Quadrant gating,
+weak Health and the euphoria/liquidity-trap vetoes only block new buying; they
+never trigger a sale by themselves. Exit is reserved for Q4: Broken and names
+whose Structural Weight is explicitly zero. (An overweight vetoed name still
+gets Trim, since that is ordinary rebalancing back to target, not a veto sale.)
 
 Expected current-portfolio CSV columns (case-insensitive match on Ticker):
     Ticker, Shares, Cost Basis (optional), Current Value (or Current Price + Shares)
@@ -62,7 +63,7 @@ def _recommend(row) -> str:
             return "\U0001F195 New Buy"
         return "\u2014 No Action"
 
-    if veto or quadrant == "Q4: Broken":
+    if quadrant == "Q4: Broken":
         return "\U0001F534 Exit"
     if pd.isna(current):
         return "\u26a0\ufe0f Check holding value"
@@ -72,6 +73,10 @@ def _recommend(row) -> str:
         return "\U0001F534 Exit"
     if current > target * 1.25:
         return "\U0001F7E1 Trim"
+    if veto:
+        # Vetoes pause new buying; they do not force a sale of an existing
+        # position that is at or under its target weight.
+        return "\u23f8\ufe0f Hold \u2014 vetoed, no new money"
     if current < target * 0.75 and new_money:
         return "\U0001F7E2 Buy More"
     return "\u26aa Hold"
@@ -87,8 +92,12 @@ def compute_rebalance(scored: pd.DataFrame, portfolio_df: pd.DataFrame, weight_t
     )
     merged["Held"] = merged.pop("_match") == "both"
 
-    total_value = portfolio_df["Current Value"].sum()
-    if total_value > 0:
+    # If any holding's value is unreadable the portfolio total is unknown, so
+    # every current weight is unknown too. Summing with NaNs skipped would
+    # overstate the readable positions (one unknown holding made another
+    # look like 100% of the book and triggered a bogus Trim).
+    total_value = portfolio_df["Current Value"].sum(skipna=False)
+    if pd.notna(total_value) and total_value > 0:
         merged["Current Weight (%)"] = (merged["Current Value"] / total_value * 100).round(2)
     else:
         merged["Current Weight (%)"] = np.nan

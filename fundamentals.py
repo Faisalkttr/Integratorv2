@@ -47,16 +47,24 @@ def parse_number(series: pd.Series) -> pd.Series:
 def parse_weight_percent(series: pd.Series):
     """Structural Weight as PERCENT (0-100), plus a short description of what was done.
 
-    * any value containing '%'  -> already percent
+    * values containing '%'  -> already percent
     * plain numbers whose total is <= 1.5 -> fractions (Sovereign v5 export), x100
     * otherwise -> already percent
     A full book sums to ~1 as fractions or ~100 as percent, so the total is a
-    safe discriminator even for a scan of a few tickers.
+    reasonable discriminator for a full book. It is NOT proof for a partial
+    export (two 0.5% positions as plain numbers look exactly like two 50%
+    fractions), so callers warn when the total is far from ~1. A mixed column
+    (some '5.6%', some plain 0.044) converts the plain values <= 1 as
+    fractions and reports "mixed" so the caller can warn.
     """
     text = series.astype(str)
     values = parse_number(series)
-    if text.str.contains("%", regex=False).any():
-        return values, "percent strings"
+    has_percent = text.str.contains("%", regex=False)
+    if has_percent.any():
+        if has_percent.all() or values[~has_percent].isna().all():
+            return values, "percent strings"
+        plain = values.where(has_percent, values.where(values > 1, values * 100.0))
+        return plain, "mixed percent strings and plain numbers"
     total = values.sum(skipna=True)
     if pd.notna(total) and 0 < total <= 1.5:
         return values * 100.0, "fractions (x100)"
@@ -83,6 +91,16 @@ def prepare_fundamental(df: pd.DataFrame, notes: list) -> pd.DataFrame:
     if how == "fractions (x100)":
         notes.append(("info", "Structural Weight arrived as fractions (Sovereign v5 export) and was "
                               "converted to percent so sizing is not 100x too small."))
+        total_pct = weight.sum(skipna=True)
+        if pd.notna(total_pct) and not (50 <= total_pct <= 150):
+            notes.append(("warning", f"Structural Weight was read as fractions but only sums to "
+                                      f"{total_pct:.1f}% after conversion. If this is a partial export "
+                                      "of small percent weights, sizing will be 100x too large - "
+                                      "check the exporter."))
+    elif how.startswith("mixed"):
+        notes.append(("warning", "Structural Weight mixed percent strings with plain numbers; plain "
+                                  "values <= 1 were read as fractions (x100). Check the exporter - "
+                                  "a plain 0.5 meaning 0.5% would have been read as 50%."))
 
     for col in DEPLOYMENT_DOLLAR_COLUMNS + ["Engine Target $", "Capped Target $", "Held $"]:
         if col in df.columns:
@@ -119,7 +137,7 @@ def data_quality_summary(df: pd.DataFrame) -> list:
         complete = df["Engines Complete"].astype(str).str.startswith("3")
         add("Engines incomplete (<3 of 3)", ~complete,
             "Home capped or zeroed these; conviction is the mean of fewer engines.")
-    if "History Integrity" in df.columns or "Valuation Status" in df.columns:
+    if "Valuation Status" in df.columns:
         add("Insufficient valuation history",
             df["Valuation Status"].astype(str).str.contains("Insufficient", na=False),
             "Valuation has no usable history; Home sizes these at 0.0x (missing-engine cap).")
